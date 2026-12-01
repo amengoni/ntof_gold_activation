@@ -1,0 +1,10 @@
+#!/bin/bash
+
+
+sthick_grid="0.0 1.0 5.0 10.0 20.0 30.0 40.0 50.0 75.0 100.0"
+
+rm -rf outx
+for sthick in ${sthick_grid[@]}; do
+python scripts/calculate_sacs.py -ns data/NEAR-MCecc -samplemat Au -samplexs Au197.ng Au197.ntot -sampleum $sthick >> outx
+done
+

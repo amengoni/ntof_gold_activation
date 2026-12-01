@@ -151,7 +151,7 @@ def generate_new_grid(cfg, old_elow, old_eup):
     else:  # Log scale (BinsPerDecade)
         decades = np.log10(e_max / e_min)
         n_bins = int(np.round(decades * cfg["num_bins_param"]))
-        edges = np.logspace(np.log10(e_min), np.log10(e_max), n_bins + 1)
+        edges = np.logspace(np.log10(e_min), np.log10(e_max), max(1, n_bins) + 1)
 
     return edges[:-1], edges[1:]
 
@@ -214,6 +214,12 @@ def main():
     old_eup  = data[:, cfg["idx_eup"]]
     old_val  = data[:, cfg["idx_val"]]
     old_err  = data[:, cfg["idx_err"]] if cfg["idx_err"] is not None else None
+
+    # rebin_data uses searchsorted, which requires bins in ascending energy order
+    order = np.argsort(old_elow, kind="stable")
+    old_elow, old_eup, old_val = old_elow[order], old_eup[order], old_val[order]
+    if old_err is not None:
+        old_err = old_err[order]
 
     new_elow, new_eup = generate_new_grid(cfg, old_elow, old_eup)
 

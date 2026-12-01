@@ -5,6 +5,9 @@ import subprocess
 import os
 import argparse
 import warnings
+import shutil
+import tempfile
+import atexit
 import numpy as np
 from scipy.optimize import curve_fit
 from scipy.special import expn
@@ -96,8 +99,10 @@ def convert_atoms_per_barn_to_areal_density(atoms_per_barn, sample_mat):
         return 0.0
 
 def resolve_helper_script(script_name):
-    """Searches for helper scripts in 'scripts/' or 'src/' subfolders locally or in home directory."""
+    """Searches for helper scripts: first next to this script, then in 'scripts/' or 'src/'
+    subfolders of the cwd, then in the home research folders."""
     candidate_dirs = [
+        os.path.dirname(os.path.abspath(__file__)),
         os.path.join(os.getcwd(), "src"),
         os.path.join(os.getcwd(), "scripts"),
         os.path.expanduser("~/cernbox/research/src"),
@@ -116,6 +121,14 @@ def resolve_helper_script(script_name):
 
 BINNERIZE_PATH = resolve_helper_script("binnerize.py")
 REBINNERIZE_PATH = resolve_helper_script("rebinnerize.py")
+
+# Private scratch directory for helper outputs (out_binned, out_rebinned, tmp_*.dat),
+# so that concurrent runs in the same folder do not overwrite each other's files.
+WORK_DIR = tempfile.mkdtemp(prefix="sacs_")
+atexit.register(shutil.rmtree, WORK_DIR, ignore_errors=True)
+
+def work_path(name):
+    return os.path.join(WORK_DIR, name)
 
 def log_trapezoid(y, x):
     x = np.asarray(x, dtype=np.float64)
@@ -157,17 +170,19 @@ def isotropic_ssf_flat_foil(tau):
     tau = np.maximum(np.asarray(tau, dtype=np.float64), 0.0)
     result = np.ones_like(tau)
     
-    mask_large = tau >= 1e-4
+    mask_large = tau >= 1e-3
     tau_l = tau[mask_large]
     
     if np.any(mask_large):
         e3 = expn(3, tau_l)
         result[mask_large] = (1.0 - 2.0 * e3) / (2.0 * tau_l)
         
-    mask_small = ~mask_large
+    # Small-tau series of (1 - 2 E3(tau)) / (2 tau); E3 contains a tau^2 ln(tau) term:
+    # G = 1 - (tau/2)(3/2 - gamma_E - ln tau) - tau^2/6 + O(tau^3)
+    mask_small = (~mask_large) & (tau > 0.0)
     if np.any(mask_small):
         tau_s = tau[mask_small]
-        result[mask_small] = 1.0 - 0.75 * tau_s + (1.0 / 3.0) * (tau_s**2) - 0.125 * (tau_s**3)
+        result[mask_small] = 1.0 - 0.5 * tau_s * (1.5 - np.euler_gamma - np.log(tau_s)) - (tau_s**2) / 6.0
         
     return np.clip(result, 0.0, 1.0)
 
@@ -350,38 +365,42 @@ def get_file_energy_bounds(input_file, is_3col=False):
     return e_min, e_max
 
 def run_binnerize(input_file, num_cols, idx_x, idx_y, e_min, e_max, bpd, interp_type="linear", custom_grid_file=None):
-    """Calls binnerize.py using standard BPD/Linear mode or custom target grid mode."""
+    """Calls binnerize.py using standard BPD/Linear mode or custom target grid mode.
+    The helper runs inside WORK_DIR, so all file paths are passed as absolute paths."""
+    input_abs = os.path.abspath(input_file)
     if custom_grid_file is not None:
         stdin_data = (
-            f"{input_file}\n"
+            f"{input_abs}\n"
             f"{num_cols} {idx_x} {idx_y}\n"
             f"0.0 0.0 1 0 {interp_type} others\n"
-            f"{custom_grid_file}\n"
+            f"{os.path.abspath(custom_grid_file)}\n"
             f"2 1 2\n"
         )
     else:
         file_min, file_max = get_file_energy_bounds(input_file, is_3col=(num_cols >= 3))
         eff_e_min = max(e_min, file_min)
         eff_e_max = min(e_max, file_max)
-        stdin_data = f"{input_file}\n{num_cols} {idx_x} {idx_y}\n{eff_e_min:.6e} {eff_e_max:.6e} 1 {bpd:.0f} {interp_type} others\n"
+        stdin_data = f"{input_abs}\n{num_cols} {idx_x} {idx_y}\n{eff_e_min:.6e} {eff_e_max:.6e} 1 {bpd:.0f} {interp_type} others\n"
 
-    process = subprocess.Popen(["python3", BINNERIZE_PATH], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen([sys.executable, BINNERIZE_PATH], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, cwd=WORK_DIR)
     stdout, stderr = process.communicate(input=stdin_data)
     if process.returncode != 0:
         raise RuntimeError(f"binnerize.py failed:\n{stderr}")
-    return np.loadtxt("out_binned")
+    return np.loadtxt(work_path("out_binned"))
 
 def run_rebinnerize(input_file, num_cols, idx_elow, idx_eup, idx_val, e_min, e_max, bpd, interp_type="linear", iflag="others"):
     file_min, file_max = get_file_energy_bounds(input_file, is_3col=True)
     eff_e_min = max(e_min, file_min)
     eff_e_max = min(e_max, file_max)
 
-    stdin_data = f"{input_file}\n{num_cols} {idx_elow} {idx_eup} {idx_val}\n{eff_e_min:.6e} {eff_e_max:.6e} 1 {bpd:.0f} {interp_type} {iflag}\n"
-    process = subprocess.Popen(["python3", REBINNERIZE_PATH], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stdin_data = f"{os.path.abspath(input_file)}\n{num_cols} {idx_elow} {idx_eup} {idx_val}\n{eff_e_min:.6e} {eff_e_max:.6e} 1 {bpd:.0f} {interp_type} {iflag}\n"
+    process = subprocess.Popen([sys.executable, REBINNERIZE_PATH], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, cwd=WORK_DIR)
     stdout, stderr = process.communicate(input=stdin_data)
     if process.returncode != 0:
         raise RuntimeError(f"rebinnerize.py failed:\n{stderr}")
-    return np.loadtxt("out_rebinned")
+    return np.loadtxt(work_path("out_rebinned"))
 
 def fit_maxwell_boltzmann_native(x_spec, y_spec, E1, E2, filter_file=None, filter_thick_cm=0.0, interp_flag="1/E", extrap_mode=1):
     """Fits Maxwell-Boltzmann distribution directly on the native spectrum grid."""
@@ -574,7 +593,7 @@ def main():
             rebinned_spec = run_binnerize(fln_spec, 2, 1, 2, E1, E2, args.bpd, interp_type=args.interp_flag)
         
         # Save reference grid (E_low, E_up) for binnerize.py custom grid mode
-        tmp_grid_file = "tmp_master_grid.dat"
+        tmp_grid_file = work_path("tmp_master_grid.dat")
         np.savetxt(tmp_grid_file, rebinned_spec[:, :2], fmt="%.6e")
 
         # Step 2: Binnerize pointwise files onto the reference grid via binnerize.py
@@ -685,7 +704,8 @@ def main():
         ssfsacs = np.sum(phi_ssf * sigma_react * dE_grid) / fnn if fnn > 0 else 0.0
         ms_sacs = np.sum(phi_ssf * sigma_react_corr * dE_grid) / fnn if fnn > 0 else 0.0
         
-        msacs_num = np.sum(msacs_fun(kT, sigma_react_corr[mb_mask], E_grid[mb_mask]) * dE_grid[mb_mask])
+        # MACS is a property of the bare cross section: no sample (F_ms) correction
+        msacs_num = np.sum(msacs_fun(kT, sigma_react[mb_mask], E_grid[mb_mask]) * dE_grid[mb_mask])
         msacs_denom = np.sum(msacs_fun(kT, 1.0, E_grid[mb_mask]) * dE_grid[mb_mask])
     else:
         nn = log_trapezoid(phi_raw, E_grid)
@@ -695,7 +715,8 @@ def main():
         ssfsacs = log_trapezoid(phi_ssf * sigma_react, E_grid) / fnn if fnn > 0 else 0.0
         ms_sacs = log_trapezoid(phi_ssf * sigma_react_corr, E_grid) / fnn if fnn > 0 else 0.0
         
-        msacs_num = log_trapezoid(msacs_fun(kT, sigma_react_corr[mb_mask], E_grid[mb_mask]), E_grid[mb_mask])
+        # MACS is a property of the bare cross section: no sample (F_ms) correction
+        msacs_num = log_trapezoid(msacs_fun(kT, sigma_react[mb_mask], E_grid[mb_mask]), E_grid[mb_mask])
         msacs_denom = log_trapezoid(msacs_fun(kT, 1.0, E_grid[mb_mask]), E_grid[mb_mask])
 
     ssfact = ssfsacs / fsacs if fsacs > 0 else 1.0
@@ -719,15 +740,15 @@ def main():
         E_up_grid[:-1] = E_mid_bounds
         E_up_grid[-1] = E_grid[-1] + (E_grid[-1] - E_mid_bounds[-1])
 
-        np.savetxt("tmp_raw_flux.dat", np.column_stack((E_low_grid, E_up_grid, phi_raw)))
-        np.savetxt("tmp_filt_flux.dat", np.column_stack((E_low_grid, E_up_grid, phi_filt)))
-        np.savetxt("tmp_ssf_flux.dat", np.column_stack((E_low_grid, E_up_grid, phi_ssf)))
-        np.savetxt("tmp_mb_flux.dat", np.column_stack((E_low_grid, E_up_grid, phi_mb_fitted)))
+        np.savetxt(work_path("tmp_raw_flux.dat"), np.column_stack((E_low_grid, E_up_grid, phi_raw)))
+        np.savetxt(work_path("tmp_filt_flux.dat"), np.column_stack((E_low_grid, E_up_grid, phi_filt)))
+        np.savetxt(work_path("tmp_ssf_flux.dat"), np.column_stack((E_low_grid, E_up_grid, phi_ssf)))
+        np.savetxt(work_path("tmp_mb_flux.dat"), np.column_stack((E_low_grid, E_up_grid, phi_mb_fitted)))
 
-        binned_raw = run_rebinnerize("tmp_raw_flux.dat", 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
-        binned_filt = run_rebinnerize("tmp_filt_flux.dat", 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
-        binned_ssf = run_rebinnerize("tmp_ssf_flux.dat", 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
-        binned_mb = run_rebinnerize("tmp_mb_flux.dat", 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
+        binned_raw = run_rebinnerize(work_path("tmp_raw_flux.dat"), 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
+        binned_filt = run_rebinnerize(work_path("tmp_filt_flux.dat"), 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
+        binned_ssf = run_rebinnerize(work_path("tmp_ssf_flux.dat"), 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
+        binned_mb = run_rebinnerize(work_path("tmp_mb_flux.dat"), 3, 1, 2, 3, E1, E2, args.bpd, interp_type=args.interp_flag)
 
         binned_mb[:, 2] = np.where(binned_mb[:, 2] < 1.0e-99, 0.0, binned_mb[:, 2])
 
@@ -777,13 +798,8 @@ def main():
     )
     np.savetxt("allcols", allcols_data, fmt="%.6e", header=header, comments="# ")
 
-    tmp_files = [
-        "tmp_raw_flux.dat", "tmp_filt_flux.dat", "tmp_ssf_flux.dat",
-        "tmp_mb_flux.dat", "out_binned", "out_rebinned", "tmp_master_grid.dat"
-    ]
-    for tmp in tmp_files:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    # Helper outputs live in WORK_DIR, which is removed at exit (atexit handler above)
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
 
     print(f"# Mode            : {mode_str}")
     print(f"# SSF Model       : {args.ssf_model}")

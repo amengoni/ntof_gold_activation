@@ -233,7 +233,7 @@ def binnerize_data(
 
     using Logarithmic Quadrature across native sub-mesh nodes.
     """
-    idx = np.argsort(x_raw)
+    idx = np.argsort(x_raw, kind="stable")  # stable: keeps order of duplicate energies (step discontinuities)
     x = np.asarray(x_raw[idx], dtype=float)
     y = np.asarray(y_raw[idx], dtype=float)
     y_err = (

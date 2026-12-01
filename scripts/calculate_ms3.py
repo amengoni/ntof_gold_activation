@@ -167,6 +167,12 @@ def get_xs_numba(E_eV, grid_nel, vals_nel, grid_target, vals_target):
     sig_tot    = sig_nel + sig_target
     return sig_tot, sig_nel, sig_target
 
+@njit
+def seed_numba_rng(seed):
+    """Seeds Numba's internal RNG. np.random.seed() called from plain Python seeds only
+    NumPy's generator, not the one used inside @njit functions."""
+    np.random.seed(seed)
+
 @njit(fastmath=True)
 def sample_isotropic_direction():
     phi = 2.0 * np.pi * np.random.random()
@@ -179,11 +185,11 @@ def sample_isotropic_direction():
 @njit(fastmath=True)
 def run_history_batch_3d_numba(E_inc, radius, thickness, N_atoms,
                                 grid_nel, vals_nel, grid_target, vals_target,
-                                batch_size=10000):
+                                batch_size=10000, awr=195.2740):
     batch_prim = np.zeros(batch_size, dtype=np.float64)
     batch_mult = np.zeros(batch_size, dtype=np.float64)
     
-    AWR = 194.965017
+    AWR = awr   # target-to-neutron mass ratio (Au-197: 195.274; was hard-coded 194.965)
     MAX_STACK = 256
 
     for i in range(batch_size):
@@ -264,18 +270,22 @@ def run_history_batch_3d_numba(E_inc, radius, thickness, N_atoms,
 
 def run_simulation_adaptive_3d(E_inc, radius, thickness, N_atoms,
                                grid_nel, vals_nel, grid_target, vals_target,
-                               target_rel_err=0.005, min_hist=10000, max_hist=100000, batch_size=10000):
+                               target_rel_err=0.005, min_hist=10000, max_hist=100000, batch_size=10000,
+                               awr=195.2740):
     
-    hist_primary = np.zeros(max_hist, dtype=np.float64)
-    hist_multiple = np.zeros(max_hist, dtype=np.float64)
+    # Storage sized to a whole number of batches (max_hist need not be a multiple of batch_size)
+    n_batches_max = max(1, int(math.ceil(max_hist / batch_size)))
+    hist_primary = np.zeros(n_batches_max * batch_size, dtype=np.float64)
+    hist_multiple = np.zeros(n_batches_max * batch_size, dtype=np.float64)
     current_histories = 0
+    f_ms_uncertainty = 0.0
 
     while current_histories < max_hist:
         next_hist = current_histories + batch_size
         b_prim, b_mult = run_history_batch_3d_numba(
             E_inc, radius, thickness, N_atoms,
             grid_nel, vals_nel, grid_target, vals_target,
-            batch_size
+            batch_size, awr
         )
         
         hist_primary[current_histories:next_hist] = b_prim
@@ -313,9 +323,18 @@ def run_simulation_adaptive_3d(E_inc, radius, thickness, N_atoms,
             if rel_err <= target_rel_err:
                 break
 
-    mean_X = np.mean(hist_primary[:current_histories])
-    mean_Ytot = np.mean(hist_primary[:current_histories] + hist_multiple[:current_histories])
+    X = hist_primary[:current_histories]
+    Y_tot = X + hist_multiple[:current_histories]
+    mean_X = np.mean(X)
+    mean_Ytot = np.mean(Y_tot)
     f_ms = mean_Ytot / mean_X if mean_X > 0 else 1.0
+
+    # Final uncertainty from all accumulated histories (also when max_hist < min_hist)
+    if mean_X > 0 and mean_Ytot > 0 and current_histories > 1:
+        cov = np.cov(X, Y_tot)
+        rel_variance = (cov[1, 1] / mean_Ytot**2 + cov[0, 0] / mean_X**2
+                        - 2.0 * cov[0, 1] / (mean_X * mean_Ytot)) / current_histories
+        f_ms_uncertainty = f_ms * np.sqrt(max(0.0, rel_variance))
     
     return mean_X, np.mean(hist_multiple[:current_histories]), f_ms, f_ms_uncertainty, current_histories
 
@@ -351,15 +370,20 @@ if __name__ == "__main__":
     radius = (config["diameter_cm"] / 2.0)
     molar_mass = config["molar_mass"]
     N_atoms = (density * 6.02214076e23) / molar_mass
+    # Target-to-neutron mass ratio from the molar mass (neutron mass 1.00866491595 u)
+    awr = molar_mass / 1.00866491595
 
-    np.random.seed(config["random_seed"])
-
-    # Warmup
+    # Warmup (JIT compilation)
     _ = run_history_batch_3d_numba(
         4.906, radius, thickness, N_atoms,
         grid_nel, vals_nel, grid_target, vals_target,
-        batch_size=100
+        100, awr
     )
+
+    # Seed both generators AFTER the warmup, so the production sequence is reproducible.
+    # The Numba RNG must be seeded from inside a jitted function.
+    np.random.seed(config["random_seed"])
+    seed_numba_rng(config["random_seed"])
 
     output_filename = f"ms_results_{clean_channel_name}.dat"
     with open(output_filename, 'w') as f_out:
@@ -370,6 +394,8 @@ if __name__ == "__main__":
         f_out.write(f"#sample thickness [mm]   : {thickness * 10.0:.1e}\n")
         f_out.write(f"#target precision        : {config['target_err']*100:.2f}%\n")
         f_out.write(f"#total grid points       : {len(master_energy_grid)}\n")
+        f_out.write(f"#random seed             : {config['random_seed']}\n")
+        f_out.write(f"#AWR (from molar mass)   : {awr:.4f}\n")
         f_out.write("#" * 105 + "\n")
         f_out.write(f"{'#Energy (eV)':<18}{'Weighted Prim':<16}{'Weighted Multi':<16}{'F_ms':<12}{'Uncertainty':<14}{'Rel Err':<10}{'Histories':<10}\n")
         f_out.write("#" * 105 + "\n")
@@ -387,7 +413,8 @@ if __name__ == "__main__":
                 target_rel_err=config["target_err"],
                 min_hist=config["min_histories"],
                 max_hist=config["max_histories"],
-                batch_size=config["batch_size"]
+                batch_size=config["batch_size"],
+                awr=awr
             )
 
             rel_err_pct = (f_ms_err / f_ms) * 100 if f_ms > 0 else 0.0

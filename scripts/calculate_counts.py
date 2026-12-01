@@ -20,7 +20,7 @@ A_ISO = 1.0              # Monoisotopic 197Au
 # Reaction Product Half-Lives [seconds]
 T_HALF_198AU = 232856.6  # 198Au from (n,g)  (~2.6951 days)
 T_HALF_196AU = 532790.4  # 196Au from (n,2n) (~6.1665 days)
-T_HALF_194AU = 141120.0  # 194Au from (n,4n) (~39.2 hours)
+T_HALF_194AU = 136872.0  # 194Au from (n,4n) (38.02(10) h, ENSDF NDS 177 (2021); was 141120 s = 39.2 h)
 
 # Standard n_TOF pulse intensity assumed in calculate_sacs.py spectrum files
 PROTONS_PER_STANDARD_PULSE = 7.0e12
@@ -244,12 +244,14 @@ def resolve_spectrum_file(area=None, explicit_flux=None):
     else:
         area_clean = str(area).strip() if area else ""
         
+        # Defaults point to spectrum files present in data/ (the former names
+        # Z21-EAR1, Z21-EAR1FC, Z22-EAR2 do not exist there). Use -f to override.
         if area_clean in ["EAR1", "EAR1CC"]:
-            spectrum_file = "Z21-EAR1"
+            spectrum_file = "EAR1-CCeval"
         elif area_clean == "EAR1FC":
-            spectrum_file = "Z21-EAR1FC"
-        elif area_clean == "EAR2":
-            spectrum_file = "Z22-EAR2"
+            spectrum_file = "EAR1-FCppac"
+        elif area_clean in ["EAR2", "EAR2CC"]:
+            spectrum_file = "EAR2-CCeval"
         elif area_clean == "NEAR":
             spectrum_file = "NEAR-MCecc"
         elif area_clean:
