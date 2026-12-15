@@ -4,7 +4,14 @@ import sys
 import os
 import argparse
 import subprocess
+import datetime as _dt
+import re
 import numpy as np
+
+try:
+    from zoneinfo import ZoneInfo  # Python >= 3.9
+except ImportError:  # pragma: no cover
+    ZoneInfo = None
 
 # Ensure helper modules or scripts in candidate directories can be imported/resolved
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -35,11 +42,34 @@ DEFAULT_FILTER_XS_FILE = "B4Cx_Sigma.ntot"  # Macroscopic B4C filter cross-secti
 # Cache spectrum integrals to avoid redundant I/O
 SPECTRUM_FNN_CACHE = {}
 
+# Proton-intensity (PI) irradiation-history options
+# Irradiation history (option --irr)
+PI_DAYDATA_DIR = "PI_data"         # day-by-day FTN.BCT.477 record (data_*.txt, one row per PS cycle)
+IRRADIATIONS_FILE = os.path.join("data", "irradiations.dat")
+PI_UNIT = 1.0e10                   # protons per unit of the logged intensity (PI1 column, 1e10 p)
+LOCAL_TZ = "Europe/Zurich"         # time zone of the irradiation start/end times (CET/CEST)
+PI_HISTORY_CACHE = {}              # (start, end) -> beam history inside the window
+PI_REGISTRY = {}                   # irradiation key -> diagnostics printed in the output header
+
 USAGE_TEXT = """
 Usage Examples:
   python3 scripts/calculate_counts.py inputs/input_NEAR_BurialDating cm2
   python3 scripts/calculate_counts.py -f NEAR-MCecc inputs/input_NEAR_BurialDating cm2 200 0
   python3 scripts/calculate_counts.py inputs/input_EAR1CC_BurialDating beam 200 1
+
+Irradiation history (time profile of the beam):
+  python3 scripts/calculate_counts.py --irr inputs/input_NEAR_BurialDating cm2
+
+  Without --irr: constant beam over tirr, saturation factor (1 - exp(-lambda*tirr)).
+  With --irr   : each input line is matched to an irradiation of data/irradiations.dat
+                 (key  area  start_local  end_local  protons) by area (column 1) and proton total
+                 (column 15, within 1%). The beam history inside [start, end] is taken pulse by pulse
+                 from PI_data/data_*.txt (FTN.BCT.477, all PS cycles), and the saturation factor becomes
+                     lambda * tirr * S ,  S = sum_i P_i exp(-lambda (t_end - t_i)) / sum_i P_i ,
+                 i.e. decay during beam interruptions is included (it equals (1 - exp(-lambda*tirr))
+                 for a constant beam). t_end = end of irradiation, from which twait is measured.
+                 The proton total is the one of the input table. Lines with no matching irradiation
+                 keep the constant-beam formula. A0 and Cgam_calc do not depend on tirr.
 """
 
 
@@ -346,7 +376,148 @@ def get_xs_filenames(line_id):
         return "Au197.ng", "Au197.ntot"
 
 
-def calculate_counts_from_cols(cols, flux_unit="cm2", bpd=200, extrap_mode=1, explicit_flux=None):
+# ==============================================================================
+# Irradiation history from the day-by-day FTN.BCT.477 record (option --irr)
+#   PI_data/data_YYYY_MM_DD_HH_MM_SS.txt (file name = UTC start of the 24 h file; other files are ignored)
+#   header : cyclestamp,FTN.BCT477_LSA_CYCLE,PI1,PI2,PI3
+#   rows   : 2025-10-16 15:21:25.300000+02:00,TOF_25,841.6,0.0,841.6   (PI1 in 1e10 protons)
+# ==============================================================================
+DAYDATA_NAME_RE = re.compile(r"data_(\d{4})_(\d{2})_(\d{2})_(\d{2})_(\d{2})_(\d{2})\.txt$")
+
+
+def find_project_path(rel_path):
+    """Looks for rel_path in the current directory, then in the project root (parent of scripts/)."""
+    for r in [os.getcwd(), os.path.dirname(script_dir)]:
+        p = os.path.join(r, rel_path)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def local_to_utc(text):
+    """Local wall-clock time 'YYYY-MM-DDTHH:MM:SS' (Europe/Zurich, CET/CEST) -> UTC seconds since 1970."""
+    if ZoneInfo is None:
+        raise RuntimeError("zoneinfo (Python >= 3.9) is required for --irr.")
+    d = _dt.datetime.fromisoformat(text.strip().replace(" ", "T"))
+    return d.replace(tzinfo=ZoneInfo(LOCAL_TZ)).timestamp()
+
+
+def utc_string(t_utc):
+    return (_dt.datetime(1970, 1, 1) + _dt.timedelta(seconds=float(t_utc))).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def read_daydata(ddir, lo_utc, hi_utc, margin_s=2 * 86400.0):
+    """Reads the day files overlapping [lo_utc - margin, hi_utc]; returns (utc_seconds, intensity, n_files)."""
+    files = []
+    for x in sorted(os.listdir(ddir)):
+        m = DAYDATA_NAME_RE.search(x)
+        if not m:
+            continue
+        y, mo, d, hh, mi, ss = (int(g) for g in m.groups())
+        t_file = (_dt.datetime(y, mo, d, hh, mi, ss) - _dt.datetime(1970, 1, 1)).total_seconds()
+        if lo_utc - margin_s <= t_file <= hi_utc:
+            files.append(os.path.join(ddir, x))
+    if not files:
+        raise FileNotFoundError(f"No day-data files in '{ddir}' overlap the irradiation window.")
+
+    wall, offs, vals = [], [], []
+    for path in files:
+        with open(path, "r") as f:
+            header = [h.strip() for h in f.readline().strip().split(",")]
+            if not header or header[0].lower() != "cyclestamp":
+                raise RuntimeError(f"'{path}': unexpected header {header}")
+            ival = header.index("PI1") if "PI1" in header else 2
+            for line in f:
+                c = line.rstrip("\n").split(",")
+                if len(c) <= ival:
+                    continue
+                ts = c[0].strip()
+                k = max(ts.rfind("+"), ts.rfind("-"))   # UTC offset, e.g. '+02:00'
+                if k > 18:
+                    oh, om = ts[k + 1:].split(":")
+                    off = (1.0 if ts[k] == "+" else -1.0) * (int(oh) * 3600 + int(om) * 60)
+                    ts = ts[:k]
+                else:
+                    off = 0.0
+                try:
+                    v = float(c[ival])
+                except ValueError:
+                    continue
+                wall.append(ts.replace(" ", "T"))
+                offs.append(off)
+                vals.append(v)
+    utc = np.array(wall, dtype="datetime64[us]").astype("int64") * 1.0e-6 - np.asarray(offs)
+    return utc, np.asarray(vals, dtype=np.float64), len(files)
+
+
+def load_beam_history(t_start, t_end):
+    """Beam pulses (UTC times, intensities) inside the irradiation window [t_start, t_end] (local time).
+    t_end is the end of irradiation (EOI)."""
+    key = (t_start, t_end)
+    if key in PI_HISTORY_CACHE:
+        return PI_HISTORY_CACHE[key]
+    ddir = find_project_path(PI_DAYDATA_DIR)
+    if ddir is None:
+        raise FileNotFoundError(f"Day-data folder '{PI_DAYDATA_DIR}' not found (needed by --irr).")
+    lo, hi = local_to_utc(t_start), local_to_utc(t_end)
+    utc, P, n_files = read_daydata(ddir, lo, hi)
+    order = np.argsort(utc, kind="stable")
+    utc, P = utc[order], P[order]
+    keep = np.concatenate(([True], np.round(utc[1:] * 100.0) != np.round(utc[:-1] * 100.0)))   # no duplicates
+    utc, P = utc[keep], P[keep]
+    sel = (utc >= lo) & (utc <= hi) & (P > 0.0)
+    if not np.any(sel):
+        raise RuntimeError(f"No beam pulses in {PI_DAYDATA_DIR} between {t_start} and {t_end}.")
+    t_sel, P_sel = utc[sel], P[sel]
+    hist = {
+        "n_files": n_files,
+        "t": t_sel,
+        "P": P_sel,
+        "t_first": float(t_sel[0]),
+        "t_last": float(t_sel[-1]),
+        "t_begin": lo,
+        "t_end": hi,
+        "n_bunches": int(len(P_sel)),
+        "sum_P": float(np.sum(P_sel)),
+        "max_gap": float(np.max(np.diff(np.concatenate(([lo], t_sel, [hi]))))),
+        "window_local": (t_start, t_end),
+    }
+    PI_HISTORY_CACHE[key] = hist
+    return hist
+
+
+def pi_decay_fraction(hist, lam):
+    """S = sum_i P_i exp(-lam (t_end - t_i)) / sum_i P_i  (fraction of produced nuclei surviving at t_end)."""
+    dt = hist["t_end"] - hist["t"]
+    return float(np.sum(hist["P"] * np.exp(-lam * dt)) / hist["sum_P"])
+
+
+def load_irradiations(path):
+    """Reads data/irradiations.dat: one irradiation per line, 'key area start_local end_local protons'
+    (local times 'YYYY-MM-DDTHH:MM:SS'; '#' starts a comment)."""
+    recs = {}
+    with open(path, "r") as f:
+        for line in f:
+            s = line.split("#", 1)[0].strip()
+            if not s:
+                continue
+            c = s.split()
+            if len(c) != 5:
+                raise ValueError(f"{path}: expected 5 columns (key area start end protons), got: '{s}'")
+            recs[c[0]] = {"key": c[0], "area": c[1], "start": c[2], "end": c[3], "protons": float(c[4])}
+    return recs
+
+
+def match_irradiation(cols, irr_recs, rel_tol=0.01):
+    """Irradiation of an input line: same area (column 1) and proton total (column 15) within rel_tol."""
+    area = str(cols[0]).strip().upper()
+    protons = float(cols[14])
+    hits = [k for k, r in irr_recs.items()
+            if r["area"].upper() == area and abs(r["protons"] - protons) <= rel_tol * max(protons, 1.0)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def calculate_counts_from_cols(cols, flux_unit="cm2", bpd=200, extrap_mode=1, explicit_flux=None, irr=None):
     """
     Computes total calculated counts using zero-indexed positional columns
     via calculate_sacs.py. Automatically detects and applies pointwise 
@@ -448,6 +619,9 @@ def calculate_counts_from_cols(cols, flux_unit="cm2", bpd=200, extrap_mode=1, ex
     # Effective cross section in cm2 (using fully corrected ms_sacs_b)
     sigma_cm2 = ms_sacs_b * 1e-24
 
+    # Irradiation history (option --irr): beam pulses inside the irradiation window
+    hist = load_beam_history(irr["start"], irr["end"]) if irr is not None else None
+
     # Equivalent standard 7e12 proton pulses
     equivalent_pulses = total_protons / PROTONS_PER_STANDARD_PULSE
 
@@ -464,7 +638,20 @@ def calculate_counts_from_cols(cols, flux_unit="cm2", bpd=200, extrap_mode=1, ex
     R = (NT * phi_tot * sigma_cm2) / tirr_s
 
     # Saturation Factor: Fraction of saturation activity reached at end of irradiation
-    f_sat = 1.0 - np.exp(-lam * tirr_s)
+    f_sat_const = 1.0 - np.exp(-lam * tirr_s)
+    if hist is not None:
+        # Time-dependent beam: A0 = lambda * (total produced nuclei) * S,
+        # S = sum_i P_i exp(-lambda (t_end - t_i)) / sum_i P_i ; with R = produced / tirr:
+        S = pi_decay_fraction(hist, lam)
+        f_sat = lam * tirr_s * S
+        rec = PI_REGISTRY.setdefault(irr["key"], {"hist": hist, "tirr_table": set(), "protons_table": set(),
+                                                  "nuclides": {}})
+        rec["tirr_table"].add(tirr_s)
+        rec["protons_table"].add(float(cols[14]))
+        nucl = {"41": "194Au", "21": "196Au", "22": "196Au"}.get(line_id, "198Au")
+        rec["nuclides"][nucl] = (S, f_sat / f_sat_const if f_sat_const > 0 else 1.0)
+    else:
+        f_sat = f_sat_const
 
     # Activity at End of Irradiation [Bq] and Specific Activity [Bq/g]
     A0 = R * f_sat
@@ -544,6 +731,11 @@ def main():
         "extrap_mode", nargs="?", type=int, default=1, choices=[0, 1],
         help="Extrapolation mode for calculate_sacs.py: 1 = Enabled (default), 0 = Disabled"
     )
+    parser.add_argument(
+        "--irr", action="store_true",
+        help="Include the irradiation history: beam time profile from PI_data/data_*.txt inside the windows of "
+             "data/irradiations.dat (default: constant beam over tirr)"
+    )
 
     if len(sys.argv) == 1 and sys.stdin.isatty():
         parser.print_help()
@@ -582,9 +774,25 @@ def main():
     processed_results = []
     missing_fms_count = 0
 
-    for cols in data_rows:
+    # Irradiation history (--irr): match each line to an irradiation of data/irradiations.dat
+    irr_recs, irr_notes = {}, []
+    row_irr = [None] * len(data_rows)
+    if args.irr:
+        irr_path = find_project_path(IRRADIATIONS_FILE)
+        if irr_path is None:
+            sys.stderr.write(f"\n[FATAL ERROR] --irr: '{IRRADIATIONS_FILE}' not found.\n")
+            sys.exit(1)
+        irr_recs = load_irradiations(irr_path)
+        row_irr = [match_irradiation(cols, irr_recs) for cols in data_rows]
+        unmatched = sorted({c[2] for c, k in zip(data_rows, row_irr) if k is None})
+        if unmatched:
+            irr_notes.append("no irradiation matches (area + protons); constant beam used for sample(s): "
+                             + ", ".join(unmatched))
+
+    for cols, key in zip(data_rows, row_irr):
         res_tuple = calculate_counts_from_cols(
-            cols, flux_unit=args.flux_unit, bpd=args.bpd, extrap_mode=args.extrap_mode, explicit_flux=args.flux
+            cols, flux_unit=args.flux_unit, bpd=args.bpd, extrap_mode=args.extrap_mode, explicit_flux=args.flux,
+            irr=irr_recs[key] if key is not None else None
         )
         fms_found = res_tuple[-1]
         if not fms_found:
@@ -616,6 +824,33 @@ def main():
     # Append convention warnings into header metadata if present
     for w in convention_warnings:
         meta_headers.append(f"# WARNING               : {w.replace('[CONVENTION WARNING] ', '')}")
+
+    # Irradiation-history diagnostics
+    if not PI_REGISTRY:
+        meta_headers.append("# Irradiation History   : constant beam over tirr (1 - exp(-lambda*tirr))")
+    else:
+        meta_headers.append(f"# Irradiation History   : beam time profile from {PI_DAYDATA_DIR}/data_*.txt (FTN.BCT.477, all cycles),"
+                            f" windows from {IRRADIATIONS_FILE}; proton total from the input table")
+        for key, rec in PI_REGISTRY.items():
+            h = rec["hist"]
+            span = h["t_end"] - h["t_begin"]
+            p_log = h["sum_P"] * PI_UNIT
+            meta_headers.append(
+                f"#   [{key}] window {h['window_local'][0]} -> {h['window_local'][1]} (local) = {span:.0f} s ;"
+                " table tirr = " + ", ".join(f"{t:.0f}" for t in sorted(rec["tirr_table"])) + " s")
+            meta_headers.append(
+                f"#   [{key}] pulses = {h['n_bunches']}, day-data protons = {p_log:.4e}, table protons = "
+                + ", ".join(f"{q:.4e}" for q in sorted(rec["protons_table"]))
+                + f" ; EOI {utc_string(h['t_end'])} ; longest beam-off gap {h['max_gap'] / 3600:.2f} h")
+            for nucl, (S, r_tab) in sorted(rec["nuclides"].items()):
+                meta_headers.append(f"#   [{key}] {nucl}: S = {S:.5f} ; A0 / A0(constant beam) = {r_tab:.4f}")
+            for what, dt_edge in (("after the start", h["t_first"] - h["t_begin"]),
+                                  ("before the end of irradiation", h["t_end"] - h["t_last"])):
+                if dt_edge > 3600.0:
+                    irr_notes.append(f"[{key}] no beam in the {dt_edge / 3600:.2f} h {what}")
+    for n in irr_notes:
+        meta_headers.append(f"# NOTE                  : {n}")
+        sys.stderr.write(f"[IRRADIATION NOTE] {n}\n")
 
     for line in meta_headers:
         print(line)

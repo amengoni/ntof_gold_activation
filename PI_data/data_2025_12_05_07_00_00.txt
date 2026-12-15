@@ -1,0 +1,1 @@
+cyclestamp,FTN.BCT477_LSA_CYCLE,PI1,PI2,PI3

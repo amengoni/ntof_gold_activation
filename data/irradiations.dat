@@ -1,0 +1,9 @@
+# n_TOF gold-sample irradiations: start/end from PI_data/timing_infos.xlsx (sheet 'Irradiation timing')
+# start/end : local time (CET/CEST, Europe/Zurich); end = end of irradiation (EOI), from which twait is measured
+# protons   : total protons (= input-table column 15; used to match the input lines)
+#key       area     start_local           end_local             protons   timing_infos File IDs
+EAR1FC     EAR1FC   2025-10-01T14:00:00   2025-10-17T14:00:00   2.11e+18  # EAR1_Au_C7_FC, EAR1_Au_D9_FC, EAR1_Au_GF_FC
+EAR1CC     EAR1CC   2025-11-12T12:00:00   2025-12-05T06:02:25   2.63e+18  # EAR1_2_Au_CC_9
+EAR2       EAR2     2025-10-17T16:32:40   2025-10-27T08:32:54   1.30e+18  # EAR2_18_Au_EAR2_18
+NEAR_NF    NEAR     2025-10-16T15:18:50   2025-10-22T07:55:00   7.98e+17  # NEAR_18_1_Au_C1_18, NEAR_18_1_Au_D9_18, NEAR_18_1_Au_GF_18
+NEAR_B4C   NEAR     2025-10-22T15:49:37   2025-10-29T07:55:00   8.35e+17  # NEAR_18_2_Au_C1_18, NEAR_18_2_Au_D9_18, NEAR_18_2_Au_GF_18

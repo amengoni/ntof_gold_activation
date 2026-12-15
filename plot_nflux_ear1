@@ -1,0 +1,27 @@
+#
+
+fln1="data/EAR1-CCeval"
+fln2="data/EAR1-FCppac" 
+
+stats fln1 u (($2-$1)*$3) nooutput
+flux1=STATS_sum
+
+stats fln2 u (($2-$1)*$3) nooutput
+flux2=STATS_sum
+
+lab1=sprintf("CCeval: %8.2e n/7E12p",flux1)
+lab2=sprintf("FCppac: %8.2e n/7E12p",flux2)
+
+set logscale
+set grid
+set xlabel "neutron energy [eV]"
+set ylabel "neutron flux dn/dlogE [n/7E12p]"
+set key left
+
+set xtics 10
+set format x "10^{%T}"
+set format y "10^{%T}"
+
+plot fln1  u 1:($3*sqrt($1*$2)) w steps lw 2 t lab1,\
+     fln2 u 1:($3*sqrt($1*$2)) w steps lw 2 t lab2
+
