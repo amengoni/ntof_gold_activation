@@ -9,7 +9,7 @@ dofigs="yes"
 set term x11
 set key box 
 set ylabel "C/E"
-fln1="alltables/EAR1CC_wirr"
+fln1="alltables/EAR1CC_BurialDating"
 #fln1=ARG1
 set title "EAR1CC (no filter)"
 set yrange [0:1.5]
@@ -40,7 +40,7 @@ plot ave1_NF w l lw 1 lt -1 not,\
      fln1 u ($0+1):(($3==11 | $3==12) && $5 == 0.0 ? $19:1/0):xtic($5 == 0 ? stringcolumn(2):"") w p pt 5 ps 1 lt 1 t lab_ng_NF
 
 pause -1
-if(dofigs eq "yes"){set output "figures/plot_EAR1CC_BurialDating_1.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){set output "figures/EAR1CC_BurialDating_1.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 # --- PLOT 1: UNFILTERED (fthick == 0) ---
 plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, \
@@ -50,7 +50,7 @@ plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, \
      fln1 u ($0+1):(($3==21 | $3==22) && $5 == 0.0 ? $19:1/0):xtic($5 == 0 ? stringcolumn(2):"") w p pt 5 ps 1 lt 2 t lab_n2n_NF
 
 pause -1
-if(dofigs eq "yes"){set output "figures/plot_EAR1CC_BurialDating_2.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){set output "figures/EAR1CC_BurialDating_2.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 # --- PLOT 1: UNFILTERED (fthick == 0) ---
 plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, ave3_NF w l lw 1 lt -1 not,\
@@ -62,7 +62,7 @@ plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, ave3_NF w l lw 1 lt
      fln1 u ($0+1):(($3==41         ) && $5 == 0.0 ? $19:1/0):xtic($5 == 0 ? stringcolumn(2):"") w p pt 5 ps 1 lt 4 t lab_n4n_NF
 
 pause -1
-if(dofigs eq "yes"){set output "figures/plot_EAR1CC_BurialDating_3.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){set output "figures/EAR1CC_BurialDating_3.png"; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 
 

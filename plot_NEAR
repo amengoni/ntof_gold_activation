@@ -9,8 +9,8 @@ dofigs="yes"
 set term x11
 set key box 
 set ylabel "C/E"
-fln_name="wirr"
-fln="alltables/NEAR_BurialDating_".fln_name
+fln_name="BurialDating"
+fln="alltables/NEAR_".fln_name
 tit=sprintf("NEAR station (no filter), %s spectrum",fln_name); set title tit
 set yrange [0:1.5]
 
@@ -38,7 +38,7 @@ plot ave1_NF w l lw 1 lt -1 not,\
      fln u ($0+1):(($3==11 | $3==12) && $5 == 0.0 ? $19:1/0):xtic($5 == 0 ? stringcolumn(2):"") w p pt 5 ps 1 lt 1 t lab_ng_NF
 
 pause -1
-if(dofigs eq "yes"){fig1=fln_name."-fig1.png"; set output "figures/".fig1; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){fig1="NEAR_".fln_name."-fig1.png"; set output "figures/".fig1; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 # --- PLOT 1: UNFILTERED (fthick == 0) ---
 plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, \
@@ -48,7 +48,7 @@ plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, \
      fln u ($0+1):(($3==21 | $3==22) && $5 == 0.0 ? $19:1/0) w p pt 5 ps 1 lt 4 t lab_n2n_NF
 
 pause -1
-if(dofigs eq "yes"){fig2=fln_name."-fig2.png"; set output "figures/".fig2; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){fig2="NEAR_".fln_name."-fig2.png"; set output "figures/".fig2; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 
 
@@ -79,7 +79,7 @@ plot ave1_WF w l lw 1 lt -1 not, ave2_WF w l lw 1 lt -1 not, \
      fln u ($0+1):(($3==21 | $3==22) && $5 > 0 ? $19:1/0) w p pt 5 ps 1 lt 7 t lab_n2n_WF
 
 pause -1
-if(dofigs eq "yes"){fig3=fln_name."-fig3.png"; set output "figures/".fig3; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){fig3="NEAR_".fln_name."-fig3.png"; set output "figures/".fig3; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 
 # --- PLOT 3: COMBINED ---
@@ -97,7 +97,7 @@ plot ave1_NF w l lw 1 lt -1 not, ave2_NF w l lw 1 lt -1 not, \
      fln u ($0+1):(($3==21 | $3==22) && $5 > 0 ? $19:1/0) w p pt 5 ps 1 lt 7 t lab_n2n_WF
 
 pause -1
-if(dofigs eq "yes"){fig4=fln_name."-fig4.png"; set output "figures/".fig4; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
+if(dofigs eq "yes"){fig4="NEAR_".fln_name."-fig4.png"; set output "figures/".fig4; set term pngcairo noenhanced size 2480,1748 font 'arial,40' linewidth 4 ps 4; replot; set term x11}
 
 
 
